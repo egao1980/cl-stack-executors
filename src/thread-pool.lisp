@@ -58,7 +58,9 @@
     (bt:condition-notify (%pool-cvar executor)))
   (values))
 
-(defmethod executor-shutdown ((executor thread-pool) &key (wait t))
+(defmethod executor-shutdown ((executor thread-pool) &key (wait t) cancel-futures)
+  (when cancel-futures
+    (%not-implemented 'executor-shutdown))
   (bt:with-lock-held ((%pool-lock executor))
     (setf (%pool-running-p executor) nil)
     (dotimes (i (max 1 (thread-pool-workers executor)))

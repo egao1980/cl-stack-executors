@@ -25,6 +25,26 @@ Per-instance pools. Do not share one process-global pool across event loops.
 (executor-runner executor)                 ; → (lambda (thunk) (executor-submit …))
 ```
 
+### Futures ([#2](https://github.com/egao1980/cl-stack-executors/issues/2), in progress)
+
+```lisp
+(executor-submit executor thunk)           ; → future
+(executor-shutdown executor &key (wait t) cancel-futures)
+(future-value f &key timeout)              ; re-signals the task's own condition
+(future-condition f &key timeout)
+(future-state f) (future-done-p f) (future-cancelled-p f)
+(future-cancel f)                          ; only before start
+(future-add-done-callback f fn)
+(pmap executor fn list &key timeout)
+(wait-all futures &key timeout return-when) ; → done, not-done
+(as-completed fn futures &key timeout)
+```
+
+Timeouts signal `future-timeout` with restarts `keep-waiting` / `give-up`.
+`cl-stack-executors/promises`: `future-promise`, `submit-promise`
+(event-protocol Blackbird promises). Brief:
+[concurrency.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/concurrency.md#futures-and-pmap-cl-stack-executors).
+
 ```lisp
 ;; event-protocol :executor
 (event:submit backend loop thunk

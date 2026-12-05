@@ -24,7 +24,7 @@
   (funcall thunk)
   (values))
 
-(defmethod executor-shutdown ((executor inline-executor) &key wait)
-  (declare (ignore wait))
+(defmethod executor-shutdown ((executor inline-executor) &key wait cancel-futures)
+  (declare (ignore wait cancel-futures))
   (setf (%inline-running-p executor) nil)
   executor)

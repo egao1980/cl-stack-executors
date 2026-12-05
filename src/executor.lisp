@@ -9,10 +9,14 @@
 (defun executor-p (x) (typep x 'executor))
 
 (defgeneric executor-submit (executor thunk)
-  (:documentation "Run THUNK on EXECUTOR. Fire-and-forget."))
+  (:documentation "Run THUNK on EXECUTOR. Return a FUTURE for its values or
+its error (callers may ignore it). An ERROR in THUNK is stored in the future,
+not signalled here. Signals EXECUTOR-SHUTDOWN-ERROR after shutdown."))
 
-(defgeneric executor-shutdown (executor &key wait)
-  (:documentation "Stop accepting work. WAIT T joins workers."))
+(defgeneric executor-shutdown (executor &key wait cancel-futures)
+  (:documentation "Stop accepting work. Queued tasks still run, unless
+CANCEL-FUTURES, which cancels them. Running tasks finish. WAIT T joins
+workers."))
 
 (defgeneric executor-running-p (executor)
   (:documentation "True until EXECUTOR-SHUTDOWN."))
