@@ -9,7 +9,9 @@
 (defclass locked-loop (event-loop)
   ((lock :initform (bt:make-lock "locked-loop") :reader %lock)
    (running :initform nil :accessor %running)
-   (queue :initform '() :accessor %queue)))
+   (queue :initform '() :accessor %queue)
+   ;; (due-internal-time handle . function), for SLEEP*
+   (timers :initform '() :accessor %timers)))
 
 (defmethod make-event-loop ((backend locked-backend) &key)
   (make-instance 'locked-loop :backend backend))
@@ -21,18 +23,40 @@
     h))
 
 (defmethod sleep* ((backend locked-backend) (loop locked-loop) seconds &key callback)
-  (declare (ignore seconds))
-  (defer backend loop (or callback (lambda ()))))
+  ;; the callback runs after SECONDS, as event-protocol's SLEEP* says
+  (let ((h (make-instance 'event-handle :loop loop))
+        (due (+ (get-internal-real-time)
+                (round (* seconds internal-time-units-per-second)))))
+    (bt:with-lock-held ((%lock loop))
+      (push (list* due h (or callback (lambda ()))) (%timers loop)))
+    h))
+
+(defun %next-item (loop)
+  "Under LOOP's lock: the next queued item, else a due timer, else NIL.
+   Second value: true while timers are still pending."
+  (bt:with-lock-held ((%lock loop))
+    (setf (%timers loop)
+          (remove-if (lambda (timer) (event-handle-canceled-p (second timer)))
+                     (%timers loop)))
+    (let ((item (pop (%queue loop))))
+      (if item
+          (values item t)
+          (let ((due (find-if (lambda (timer) (<= (first timer) (get-internal-real-time)))
+                              (%timers loop))))
+            (when due
+              (setf (%timers loop) (remove due (%timers loop))))
+            (values (and due (cdr due)) (and (%timers loop) t)))))))
 
 (defmethod ev:run ((backend locked-backend) (loop locked-loop) &key (stop-when-idle t))
   (setf (%running loop) t)
   (with-event-loop-var (loop)
     (loop while (%running loop)
-          do (let ((item (bt:with-lock-held ((%lock loop)) (pop (%queue loop)))))
+          do (multiple-value-bind (item pending) (%next-item loop)
                (cond (item
                       (unless (event-handle-canceled-p (car item))
                         (funcall (cdr item))))
-                     (stop-when-idle (setf (%running loop) nil))
+                     ;; a pending timer keeps the loop alive
+                     ((and stop-when-idle (not pending)) (setf (%running loop) nil))
                      (t (sleep 0.001))))))
   loop)
 
