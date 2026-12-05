@@ -18,18 +18,17 @@ Per-instance pools. Do not share one process-global pool across event loops.
 (make-inline-executor)                     ; caller thread (tests)
 
 (executor-submit executor thunk)
-(executor-shutdown executor &key (wait t))
+(executor-shutdown executor &key (wait t) cancel-futures) ; drains the queue
 (executor-running-p executor)
 (executor-length executor)                 ; queued, not running; NIL if unknown
 
 (executor-runner executor)                 ; → (lambda (thunk) (executor-submit …))
 ```
 
-### Futures ([#2](https://github.com/egao1980/cl-stack-executors/issues/2), in progress)
+### Futures ([#2](https://github.com/egao1980/cl-stack-executors/issues/2))
 
 ```lisp
-(executor-submit executor thunk)           ; → future
-(executor-shutdown executor &key (wait t) cancel-futures)
+(executor-submit executor thunk)           ; → future; task errors stored in it
 (future-value f &key timeout)              ; re-signals the task's own condition
 (future-condition f &key timeout)
 (future-state f) (future-done-p f) (future-cancelled-p f)
@@ -40,7 +39,9 @@ Per-instance pools. Do not share one process-global pool across event loops.
 (as-completed fn futures &key timeout)
 ```
 
-Timeouts signal `future-timeout` with restarts `keep-waiting` / `give-up`.
+Timeouts signal `future-timeout` with restarts `keep-waiting` / `give-up` /
+`use-value`; a cancelled future signals `future-cancelled` (`use-value`).
+`wait-all` never signals on timeout.
 `cl-stack-executors/promises`: `future-promise`, `submit-promise`
 (event-protocol Blackbird promises). Brief:
 [concurrency.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/concurrency.md#futures-and-pmap-cl-stack-executors).

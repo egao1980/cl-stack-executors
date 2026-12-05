@@ -24,50 +24,60 @@
     pool))
 
 (defun %pool-worker (pool)
+  "Run queued futures. Exits once the pool is shut down and the queue is
+empty (shutdown drains). Cancelled futures are skipped by %FUTURE-RUN."
   (loop
-    (let ((job (bt:with-lock-held ((%pool-lock pool))
-                 (loop
-                   (unless (%pool-running-p pool)
-                     (return-from %pool-worker nil))
-                   (let ((q (%pool-queue pool)))
-                     (when q
-                       (setf (%pool-queue pool) (cdr q))
-                       (return (car q))))
-                   (bt:condition-wait (%pool-cvar pool)
-                                      (%pool-lock pool))))))
-      (handler-case (funcall job)
-        (error (e)
-          (warn "cl-stack-executors worker: ~A" e))))))
+    (let ((future (bt:with-lock-held ((%pool-lock pool))
+                    (loop
+                      (let ((q (%pool-queue pool)))
+                        (when q
+                          (setf (%pool-queue pool) (cdr q))
+                          (return (car q))))
+                      (unless (%pool-running-p pool)
+                        (return-from %pool-worker nil))
+                      (bt:condition-wait (%pool-cvar pool)
+                                         (%pool-lock pool))))))
+      (%future-run future))))
 
 (defmethod executor-running-p ((executor thread-pool))
   (%pool-running-p executor))
 
 (defmethod executor-length ((executor thread-pool))
+  ;; Cancelled futures count until a worker pops and skips them.
   (bt:with-lock-held ((%pool-lock executor))
     (length (%pool-queue executor))))
 
 (defmethod executor-submit ((executor thread-pool) thunk)
   (check-type thunk function)
-  (bt:with-lock-held ((%pool-lock executor))
-    (unless (%pool-running-p executor)
+  (let ((future (make-instance 'future :thunk thunk)))
+    ;; Decide under the pool lock, signal after it is released.
+    (unless (bt:with-lock-held ((%pool-lock executor))
+              (when (%pool-running-p executor)
+                (setf (%pool-queue executor)
+                      (nconc (%pool-queue executor) (list future)))
+                (bt:condition-notify (%pool-cvar executor))
+                t))
       (error 'executor-shutdown-error
              :executor executor
              :message "thread pool is shut down"))
-    (setf (%pool-queue executor)
-          (nconc (%pool-queue executor) (list thunk)))
-    (bt:condition-notify (%pool-cvar executor)))
-  (values))
+    future))
 
 (defmethod executor-shutdown ((executor thread-pool) &key (wait t) cancel-futures)
-  (when cancel-futures
-    (%not-implemented 'executor-shutdown))
-  (bt:with-lock-held ((%pool-lock executor))
-    (setf (%pool-running-p executor) nil)
-    (dotimes (i (max 1 (thread-pool-workers executor)))
-      (bt:condition-notify (%pool-cvar executor))))
-  (when wait
-    (dolist (th (%pool-threads executor))
-      (when (bt:thread-alive-p th)
-        (bt:join-thread th))))
-  (setf (%pool-threads executor) nil)
+  "Idempotent. Queued futures still run (drain) unless CANCEL-FUTURES. The
+thread list is kept, so a later call with WAIT T still joins."
+  (let ((dropped '()))
+    (bt:with-lock-held ((%pool-lock executor))
+      (setf (%pool-running-p executor) nil)
+      (when cancel-futures
+        (setf dropped (%pool-queue executor)
+              (%pool-queue executor) nil))
+      (dotimes (i (max 1 (thread-pool-workers executor)))
+        (bt:condition-notify (%pool-cvar executor))))
+    ;; Outside the pool lock: cancel runs done callbacks.
+    (mapc #'future-cancel dropped)
+    (when wait
+      (dolist (th (%pool-threads executor))
+        (when (and (not (eq th (bt:current-thread)))
+                   (bt:thread-alive-p th))
+          (bt:join-thread th)))))
   executor)
