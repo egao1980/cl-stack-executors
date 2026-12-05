@@ -20,6 +20,26 @@
    #:executor-error
    #:executor-error-executor
    #:executor-error-message
-   #:executor-shutdown-error))
+   #:executor-shutdown-error
+   ;; futures
+   #:future
+   #:future-p
+   #:future-value
+   #:future-condition
+   #:future-done-p
+   #:future-cancelled-p
+   #:future-state
+   #:future-cancel
+   #:future-add-done-callback
+   #:future-timeout
+   #:future-timeout-future
+   #:future-timeout-seconds
+   #:future-cancelled
+   #:future-cancelled-future
+   #:keep-waiting
+   #:give-up
+   #:pmap
+   #:wait-all
+   #:as-completed))
 
 (in-package #:cl-stack-executors)
