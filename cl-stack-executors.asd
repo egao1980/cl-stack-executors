@@ -1,7 +1,7 @@
 (defsystem "cl-stack-executors"
   :version "0.2.0"
   :description "BT thread pools (Java Executor / Python concurrent.futures)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("bordeaux-threads")
   :serial t
