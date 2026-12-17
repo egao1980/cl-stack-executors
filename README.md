@@ -39,6 +39,12 @@ Per-instance pools. Do not share one process-global pool across event loops.
 (as-completed fn futures &key timeout)
 ```
 
+A task's `serious-condition` (not only `error`) is stored in its future. A task
+that leaves with `abort` or a `throw` fails its future (`executor-error`) and
+the worker goes on; a worker thread that is killed is replaced while the pool
+runs. A done callback that signals or aborts is warned about; the others
+still run.
+
 Timeouts signal `future-timeout` with restarts `keep-waiting` / `give-up` /
 `use-value`; a cancelled future signals `future-cancelled` (`use-value`).
 `wait-all` never signals on timeout.

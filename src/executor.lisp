@@ -10,8 +10,10 @@
 
 (defgeneric executor-submit (executor thunk)
   (:documentation "Run THUNK on EXECUTOR. Return a FUTURE for its values or
-its error (callers may ignore it). An ERROR in THUNK is stored in the future,
-not signalled here. Signals EXECUTOR-SHUTDOWN-ERROR after shutdown."))
+the SERIOUS-CONDITION it signalled (callers may ignore it); that condition
+is stored in the future, not signalled here. A task that leaves non-locally
+(ABORT, THROW) fails its future and never stops a pool's worker. Signals
+EXECUTOR-SHUTDOWN-ERROR after shutdown."))
 
 (defgeneric executor-shutdown (executor &key wait cancel-futures)
   (:documentation "Stop accepting work. Queued tasks still run, unless

@@ -1,5 +1,5 @@
 (defsystem "cl-stack-executors"
-  :version "0.2.0"
+  :version "0.2.1"
   :description "BT thread pools (Java Executor / Python concurrent.futures)"
   :author "Nikolai Matiushev"
   :license "MIT"
