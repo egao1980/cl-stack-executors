@@ -1,5 +1,56 @@
 (in-package #:cl-stack-executors/tests)
 
+;;; Tasks that leave without an ERROR (cl-stack-executors#5).
+
+(define-condition stop-now (serious-condition) ()
+  (:report "stop now"))
+
+(deftest abort-in-task-keeps-the-worker
+  (with-pool (ex)
+    (let* ((f1 (executor-submit ex (lambda () (abort))))
+           (f2 (executor-submit ex (lambda () 42))))
+      (ok (eql 42 (value f2)) "the next task runs")
+      (ok (eq :failed (future-state f1)))
+      (ok (typep (future-condition f1) 'executor-error)))))
+
+(deftest serious-condition-in-task-is-stored
+  (with-pool (ex)
+    (let* ((f1 (executor-submit ex (lambda () (error 'stop-now))))
+           (f2 (executor-submit ex (lambda () 43))))
+      (ok (eql 43 (value f2)) "the next task runs")
+      (ok (eq :failed (future-state f1)))
+      (ok (typep (future-condition f1) 'stop-now))
+      (ok (signals (value f1) 'stop-now)
+          "FUTURE-VALUE re-signals it"))))
+
+(deftest killed-worker-is-replaced
+  (with-pool (ex)
+    (let* ((started (make-latch))
+           (never (make-latch))
+           (worker nil)
+           (f1 (executor-submit ex (lambda ()
+                                     (setf worker (bt:current-thread))
+                                     (latch-open started)
+                                     (latch-wait never)))))
+      (ok (latch-wait started))
+      (bt:destroy-thread worker)
+      (let ((f2 (executor-submit ex (lambda () 44))))
+        (ok (eql 44 (value f2)) "a worker still serves the pool")
+        (ok (eq :failed (future-state f1)))))))
+
+(deftest aborting-callback-keeps-worker-and-other-callbacks
+  (with-pool (ex)
+    (let* ((gate (make-latch))
+           (ran nil)
+           (f1 (executor-submit ex (blocker gate :one))))
+      (future-add-done-callback f1 (lambda (f) (declare (ignore f)) (abort)))
+      (future-add-done-callback f1 (lambda (f) (declare (ignore f)) (setf ran t)))
+      (latch-open gate)
+      (let ((f2 (executor-submit ex (lambda () 45))))
+        (ok (eql 45 (value f2)))
+        (ok (eq :one (value f1)))
+        (ok ran "the second callback ran")))))
+
 ;;; Futures: Lisp-side contract (restarts, values, inline, callbacks).
 
 (deftest inline-submit-returns-done-future

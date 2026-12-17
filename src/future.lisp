@@ -87,9 +87,14 @@
 ;;; Settle / start / run.
 
 (defun %run-callback (function future)
-  (handler-case (funcall function future)
-    (error (e)
-      (warn "cl-stack-executors: done callback ~S failed: ~A" function e))))
+  "Call one done callback. A SERIOUS-CONDITION or an ABORT in it is WARNed
+and the next callback still runs."
+  (when (nth-value 1 (with-simple-restart (abort "Skip done callback ~S." function)
+                       (handler-case (funcall function future)
+                         (serious-condition (e)
+                           (warn "cl-stack-executors: done callback ~S failed: ~A"
+                                 function e)))))
+    (warn "cl-stack-executors: done callback ~S aborted" function)))
 
 (defun %settle (future from to &optional values condition)
   "Move FUTURE from state FROM to TO in one critical section. T when this
@@ -121,16 +126,17 @@ released, in registration order."
       (shiftf (%future-thunk future) nil))))
 
 (defun %future-run (future)
-  "Run FUTURE's thunk unless it was cancelled; store its values or its ERROR
-(the same object). Only ERROR is caught. A non-local exit without an error
-(THROW, thread abort) settles FUTURE :FAILED with an EXECUTOR-ERROR, then
-the exit goes on."
+  "Run FUTURE's thunk unless it was cancelled; store its values or the
+SERIOUS-CONDITION it signalled (the same object; Python catches
+BaseException). A non-local exit without one (THROW, ABORT, a thread
+abort) settles FUTURE :FAILED with an EXECUTOR-ERROR, then the exit goes
+on."
   (let ((thunk (%future-try-start future))
         (settled nil))
     (when thunk
       (unwind-protect
            (handler-case (multiple-value-list (funcall thunk))
-             (error (e)
+             (serious-condition (e)
                (setf settled t)
                (%settle future :running :failed nil e))
              (:no-error (vals)
@@ -279,8 +285,9 @@ NIL is returned: running tasks are never interrupted and finish normally."
 
 (defun future-add-done-callback (future function)
   "Call FUNCTION with FUTURE once it is done, failed or cancelled: on the
-thread that finishes it, or right away when it already is. An error in
-FUNCTION is WARNed and ignored. Returns FUTURE."
+thread that finishes it, or right away when it already is. A
+SERIOUS-CONDITION or ABORT in FUNCTION is WARNed and ignored. Returns
+FUTURE."
   (check-type future future)
   (check-type function function)
   (when (bt:with-lock-held ((%future-lock future))
