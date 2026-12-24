@@ -27,7 +27,7 @@
   (:cl-repo (:provides ("cl-stack-executors" "cl-stack-executors/promises"))))
 
 (defsystem "cl-stack-executors/tests"
-  :depends-on ("cl-stack-executors" "rove")
+  :depends-on ("cl-stack-executors" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -54,7 +54,7 @@
   :in-order-to ((test-op (test-op "cl-stack-executors/promises/tests"))))
 
 (defsystem "cl-stack-executors/promises/tests"
-  :depends-on ("cl-stack-executors/promises" "rove")
+  :depends-on ("cl-stack-executors/promises" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests/promises"
   :serial t
   :components ((:file "package")
