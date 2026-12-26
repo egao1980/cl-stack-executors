@@ -10,6 +10,13 @@
 
 (define-condition executor-shutdown-error (executor-error) ())
 
+(define-condition thread-pool-saturated (executor-error) ()
+  (:documentation "Every thread a pool may have is in a blocking section while
+a task is queued, so no thread is left to run it. Signalled where that comes
+about: on entry to a section (CALL-BLOCKING, and the waits on futures) or by
+EXECUTOR-SUBMIT. Restart CONTINUE goes on anyway: right when the sections wait
+for something other than the pool's own queue."))
+
 (define-condition future-timeout (executor-error)
   ((future :initarg :future :reader future-timeout-future :initform nil)
    (seconds :initarg :seconds :reader future-timeout-seconds :initform nil))

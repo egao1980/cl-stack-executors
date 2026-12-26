@@ -12,20 +12,20 @@
 
 (deftest thread-pool-runs-and-joins
   (let ((ex (make-thread-pool :workers 2 :name "test-pool"))
-        (lock (bt:make-lock))
+        (lock (cp:make-lock))
         (seen nil))
     (unwind-protect
          (progn
            (ok (executor-running-p ex))
            (ok (= 2 (thread-pool-workers ex)))
            (executor-submit ex (lambda ()
-                                 (bt:with-lock-held (lock)
+                                 (cp:with-lock (lock)
                                    (push 1 seen))))
            (executor-submit ex (lambda ()
-                                 (bt:with-lock-held (lock)
+                                 (cp:with-lock (lock)
                                    (push 2 seen))))
            (loop repeat 100
-                 until (bt:with-lock-held (lock) (= 2 (length seen)))
+                 until (cp:with-lock (lock) (= 2 (length seen)))
                  do (sleep 0.01))
            (ok (null (set-exclusive-or seen '(1 2)))))
       (executor-shutdown ex :wait t))
@@ -41,23 +41,23 @@
     (ok (functionp fn))))
 
 (deftest thread-pool-queue-length
-  (let* ((lock (bt:make-lock))
-         (cvar (bt:make-condition-variable))
+  (let* ((lock (cp:make-lock))
+         (cvar (cp:make-condition-variable))
          (released nil)
          (ex (make-thread-pool :workers 1 :name "len-pool")))
     (unwind-protect
          (progn
            (executor-submit ex
                             (lambda ()
-                              (bt:with-lock-held (lock)
+                              (cp:with-lock (lock)
                                 (loop until released
-                                      do (bt:condition-wait cvar lock)))))
+                                      do (cp:condition-wait cvar lock)))))
            (executor-submit ex (lambda ()))
            (loop repeat 50
                  until (plusp (executor-length ex))
                  do (sleep 0.01))
            (ok (>= (executor-length ex) 1))
-           (bt:with-lock-held (lock)
+           (cp:with-lock (lock)
              (setf released t)
-             (bt:condition-notify cvar)))
+             (cp:condition-notify cvar)))
       (executor-shutdown ex :wait t))))

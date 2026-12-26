@@ -1,9 +1,9 @@
 (defsystem "cl-stack-executors"
-  :version "0.2.1"
-  :description "BT thread pools (Java Executor / Python concurrent.futures)"
+  :version "0.3.0"
+  :description "Thread pools and futures (Java Executor / Python concurrent.futures)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("bordeaux-threads")
+  :depends-on ((:version "concurrency-protocol" "0.4.1") (:version "atomic-protocol" "0.2.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -34,6 +34,7 @@
                (:file "support")
                (:file "executor-test")
                (:file "future-test")
+               (:file "blocking-test")
                (:file "parity-test")
                (:static-file "parity/futures-gold.sexp")
                (:static-file "parity/gen_futures_gold.py"))

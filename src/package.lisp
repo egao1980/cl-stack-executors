@@ -1,7 +1,7 @@
 (defpackage #:cl-stack-executors
   (:use #:cl)
   (:nicknames #:stack-executors)
-  (:local-nicknames (#:bt #:bordeaux-threads))
+  (:local-nicknames (#:cp #:concurrency-protocol))
   (:export
    #:executor
    #:executor-p
@@ -40,6 +40,12 @@
    #:give-up
    #:pmap
    #:wait-all
-   #:as-completed))
+   #:as-completed
+   #:thread-pool-max-workers
+   #:thread-pool-keep-alive
+   #:thread-pool-stats
+   #:thread-pool-saturated
+   #:call-blocking
+   #:with-blocking-section))
 
 (in-package #:cl-stack-executors)

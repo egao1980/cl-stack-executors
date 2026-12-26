@@ -8,19 +8,27 @@
 ;;; callbacks, handlers of signalled conditions) runs under any lock.
 
 (defclass future ()
-  ((lock :initform (bt:make-lock "future") :reader %future-lock)
-   (cvar :initform (bt:make-condition-variable :name "future")
-         :reader %future-cvar)
-   (state :initform :pending :accessor %future-state)
+  ((lock :initform (cp:make-lock :name "future") :reader %future-lock)
+   ;; Moves only by compare-and-set. A move to a final state also holds LOCK,
+   ;; and comes after the result is stored: who sees it final needs no lock.
+   (state :initform (atomic-protocol:make-atomic-reference :value :pending)
+          :reader %future-state-ref)
    (values :initform nil :accessor %future-values)
    (condition :initform nil :accessor %future-condition)
    (callbacks :initform nil :accessor %future-callbacks)
    (thunk :initarg :thunk :initform nil :accessor %future-thunk)
-   ;; Threads blocked on CVAR. BT apiv1 has no broadcast: notify this many.
-   (sleepers :initform 0 :type fixnum :accessor %future-sleepers)
-   ;; Multi-future waiters (WAIT-ALL, AS-COMPLETED) to note on settle.
+   ;; To wake on settle: semaphores (threads in %AWAIT) and %WAITERs
+   ;; (WAIT-ALL, AS-COMPLETED).
    (waiters :initform nil :accessor %future-waiters))
   (:documentation "Result of one task submitted with EXECUTOR-SUBMIT."))
+
+(defun %future-state (future)
+  (atomic-protocol:atomic-reference-value (%future-state-ref future)))
+
+(defun %future-move (future from to)
+  "Move FUTURE from state FROM to TO. T when this call moved it."
+  (atomic-protocol:atomic-reference-compare-and-set
+   (%future-state-ref future) from to))
 
 (defun future-p (x) (typep x 'future))
 
@@ -41,23 +49,40 @@
        (/ (max 0 (- deadline (get-internal-real-time)))
           (float internal-time-units-per-second))))
 
+(defun %expired-p (deadline)
+  (and deadline (zerop (%remaining deadline))))
+
+(defvar *worker-pool* nil
+  "In a pool thread: the %POOL it belongs to, except inside a blocking section.")
+
+(declaim (ftype (function (function) *) call-blocking)) ; thread-pool.lisp
+
+(defun %wait-wakeup (wakeup deadline)
+  "Take a permit of the semaphore WAKEUP. → T, or NIL once DEADLINE passes. In
+a pool thread the wait is a blocking section."
+  (flet ((wait ()
+           (cp:wait-on-semaphore wakeup :timeout (%remaining deadline))))
+    (if *worker-pool*
+        (call-blocking #'wait)
+        (wait))))
+
 ;;; Multi-future waiter: one sleeper, notified by settles.
 
 (defstruct (%waiter (:constructor %make-waiter))
-  (lock (bt:make-lock "future-waiter"))
-  (cvar (bt:make-condition-variable :name "future-waiter"))
+  (lock (cp:make-lock :name "future-waiter"))
+  (wakeup (cp:make-semaphore :name "future-waiter"))
   (finished '()))
 
 (defun %waiter-note (waiter future)
-  (bt:with-lock-held ((%waiter-lock waiter))
-    (push future (%waiter-finished waiter))
-    (bt:condition-notify (%waiter-cvar waiter))))
+  (cp:with-lock ((%waiter-lock waiter))
+    (push future (%waiter-finished waiter)))
+  (cp:signal-semaphore (%waiter-wakeup waiter)))
 
 (defun %waiter-install (waiter futures)
   "Register WAITER on the unfinished FUTURES. → (values done pending)."
   (let ((done '()) (pending '()))
     (dolist (f futures)
-      (if (bt:with-lock-held ((%future-lock f))
+      (if (cp:with-lock ((%future-lock f))
             (or (%final-p (%future-state f))
                 (progn (push waiter (%future-waiters f)) nil)))
           (push f done)
@@ -66,23 +91,18 @@
 
 (defun %waiter-uninstall (waiter futures)
   (dolist (f futures)
-    (bt:with-lock-held ((%future-lock f))
+    (cp:with-lock ((%future-lock f))
       (setf (%future-waiters f)
             (delete waiter (%future-waiters f) :test #'eq)))))
 
 (defun %waiter-take (waiter deadline)
   "Futures finished since the last take, in finish order. NIL on timeout."
-  (bt:with-lock-held ((%waiter-lock waiter))
-    (loop
-      (let ((fs (%waiter-finished waiter)))
-        (when fs
-          (setf (%waiter-finished waiter) nil)
-          (return (nreverse fs))))
-      (let ((left (%remaining deadline)))
-        (when (and left (zerop left))
-          (return nil))
-        (bt:condition-wait (%waiter-cvar waiter) (%waiter-lock waiter)
-                           :timeout left)))))
+  (loop
+    (let ((finished (cp:with-lock ((%waiter-lock waiter))
+                      (shiftf (%waiter-finished waiter) '()))))
+      (cond (finished (return (nreverse finished)))
+            ((%expired-p deadline) (return nil))
+            (t (%wait-wakeup (%waiter-wakeup waiter) deadline))))))
 
 ;;; Settle / start / run.
 
@@ -97,33 +117,33 @@ and the next callback still runs."
     (warn "cl-stack-executors: done callback ~S aborted" function)))
 
 (defun %settle (future from to &optional values condition)
-  "Move FUTURE from state FROM to TO in one critical section. T when this
-call moved it. Waiters are noted and callbacks run after the lock is
-released, in registration order."
+  "Move FUTURE from state FROM to the final state TO. T when this call moved
+it. Waiters are woken and callbacks run after the lock is released, in
+registration order."
   (let (callbacks waiters)
-    (bt:with-lock-held ((%future-lock future))
+    (cp:with-lock ((%future-lock future))
       (unless (eq (%future-state future) from)
         (return-from %settle nil))
-      (setf (%future-state future) to
-            (%future-values future) values
-            (%future-condition future) condition
-            (%future-thunk future) nil
+      (setf (%future-values future) values
+            (%future-condition future) condition)
+      (unless (%future-move future from to)
+        (return-from %settle nil))
+      (setf (%future-thunk future) nil
             callbacks (reverse (%future-callbacks future))
             (%future-callbacks future) nil
             waiters (%future-waiters future)
-            (%future-waiters future) nil)
-      (loop repeat (%future-sleepers future)
-            do (bt:condition-notify (%future-cvar future))))
-    (dolist (w waiters) (%waiter-note w future))
+            (%future-waiters future) nil))
+    (dolist (w waiters)
+      (if (%waiter-p w)
+          (%waiter-note w future)
+          (cp:signal-semaphore w)))
     (dolist (cb callbacks) (%run-callback cb future))
     t))
 
 (defun %future-try-start (future)
   "Move FUTURE :pending → :running. Its thunk, or NIL when it was cancelled."
-  (bt:with-lock-held ((%future-lock future))
-    (when (eq (%future-state future) :pending)
-      (setf (%future-state future) :running)
-      (shiftf (%future-thunk future) nil))))
+  (when (%future-move future :pending :running)
+    (shiftf (%future-thunk future) nil)))
 
 (defun %future-run (future)
   "Run FUTURE's thunk unless it was cancelled; store its values or the
@@ -151,19 +171,18 @@ on."
 ;;; Waiting with restarts.
 
 (defun %await (future deadline)
-  "T once FUTURE is final; NIL when DEADLINE passes first."
-  (let ((lock (%future-lock future)))
-    (bt:with-lock-held (lock)
-      (loop
-        (when (%final-p (%future-state future))
-          (return t))
-        (let ((left (%remaining deadline)))
-          (when (and left (zerop left))
-            (return nil))
-          (incf (%future-sleepers future))
-          (unwind-protect
-               (bt:condition-wait (%future-cvar future) lock :timeout left)
-            (decf (%future-sleepers future))))))))
+  "True once FUTURE is final; NIL when DEADLINE passes first."
+  (flet ((final-p () (%final-p (%future-state future))))
+    (cond ((final-p))
+          ((%expired-p deadline) nil)
+          (t (let ((wakeup (cp:make-semaphore :name "future")) (woken nil))
+               (or (cp:with-lock ((%future-lock future))
+                     (or (final-p)
+                         (progn (push wakeup (%future-waiters future)) nil)))
+                   (unwind-protect (setf woken (%wait-wakeup wakeup deadline))
+                     (unless woken
+                       (%waiter-uninstall wakeup (list future))))
+                   (final-p)))))))
 
 (defun %signal-timeout (future seconds)
   "Signal FUTURE-TIMEOUT (no lock held). Returns (values :keep-waiting s),
@@ -216,12 +235,12 @@ USE-VALUE."
       value)))
 
 (defun %outcome (future)
-  "Result of the final FUTURE, as FUTURE-VALUE gives it."
+  "Result of FUTURE, as FUTURE-VALUE gives it. The caller has seen it final
+(%AWAIT), and a final future does not change: no lock."
   (multiple-value-bind (state vals c)
-      (bt:with-lock-held ((%future-lock future))
-        (values (%future-state future)
-                (%future-values future)
-                (%future-condition future)))
+      (values (%future-state future)
+              (%future-values future)
+              (%future-condition future))
     (ecase state
       (:done (values-list vals))
       (:failed
@@ -256,16 +275,14 @@ A cancelled future signals FUTURE-CANCELLED. TIMEOUT as in FUTURE-VALUE."
   (multiple-value-bind (final result) (%wait-or-restart future timeout)
     (cond ((not final) result)
           ((future-cancelled-p future) (%signal-cancelled future))
-          (t (bt:with-lock-held ((%future-lock future))
-               (%future-condition future))))))
+          (t (%future-condition future)))))
 
 ;;; Status, cancel, callbacks.
 
 (defun future-state (future)
   "One of :PENDING :RUNNING :DONE :FAILED :CANCELLED."
   (check-type future future)
-  (bt:with-lock-held ((%future-lock future))
-    (%future-state future)))
+  (values (%future-state future)))
 
 (defun future-done-p (future)
   "True when FUTURE is :DONE, :FAILED or :CANCELLED."
@@ -290,7 +307,7 @@ SERIOUS-CONDITION or ABORT in FUNCTION is WARNed and ignored. Returns
 FUTURE."
   (check-type future future)
   (check-type function function)
-  (when (bt:with-lock-held ((%future-lock future))
+  (when (cp:with-lock ((%future-lock future))
           (or (%final-p (%future-state future))
               (progn (push function (%future-callbacks future)) nil)))
     (%run-callback function future))
