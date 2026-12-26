@@ -1,6 +1,6 @@
 # cl-stack-executors
 
-MIT. BT thread pools — Java `Executor` / Python `concurrent.futures`.
+MIT. Thread pools and futures — Java `Executor` / Python `concurrent.futures`.
 
 Package: `cl-stack-executors` (nick `stack-executors`).
 
@@ -14,7 +14,8 @@ Per-instance pools. Do not share one process-global pool across event loops.
 ## API
 
 ```lisp
-(make-thread-pool &key (workers 4) name)   ; bounded workers, unbounded FIFO
+(make-thread-pool &key (workers 4) (max-workers workers) (keep-alive 60) name)
+                                           ; bounded workers, unbounded FIFO
 (make-inline-executor)                     ; caller thread (tests)
 
 (executor-submit executor thunk)
@@ -24,6 +25,43 @@ Per-instance pools. Do not share one process-global pool across event loops.
 
 (executor-runner executor)                 ; → (lambda (thunk) (executor-submit …))
 ```
+
+### Blocking sections ([#4](https://github.com/egao1980/cl-stack-executors/issues/4))
+
+A task that waits for other tasks of its own pool holds a worker while it
+waits. Nest that deeper than the pool has workers and nothing runs any more. A
+pool with `:max-workers` above `:workers` starts another thread for a queued
+task while a worker is blocked:
+
+```lisp
+(make-thread-pool :workers 2 :max-workers 16)
+
+(call-blocking thunk)                      ; THUNK waits; → its values
+(with-blocking-section (&body body))       ; the same, as a macro
+(thread-pool-stats pool)                   ; → (:threads n :idle n :blocked n :queued n :peak n)
+```
+
+**When to use one:** around a wait that only ends when another task of the same
+pool has run: a queue, a promise, a condition variable or a latch another task
+feeds. Waits on futures (`future-value`, `future-condition`, `pmap`,
+`wait-all`, `as-completed`) are sections already. Computing is not waiting: do
+not wrap it. Plain I/O works without one; a section there keeps `:workers`
+tasks running meanwhile, at the price of more threads. Hold no lock that the
+other tasks need.
+
+- At most `:workers` tasks run side by side, blocked ones aside; right after a
+  section ends there can be one more until a task finishes.
+- `:max-workers` counts every thread, blocked ones too. Threads beyond
+  `:workers` leave after `:keep-alive` idle seconds.
+- **At the cap** the pool does not deadlock silently: `thread-pool-saturated`
+  (an `executor-error`) is signalled when a section would leave queued tasks
+  with every thread blocked, and by `executor-submit` when every thread is
+  blocked already (the task is not queued). Restart `continue` waits, or queues,
+  all the same: right when something outside the pool ends the wait.
+- Nested sections count once. An error or a non-local exit ends the section.
+  Outside a pool thread `call-blocking` is `funcall`.
+- Default: `:max-workers` = `:workers`, a fixed pool as before. Sections are
+  counted in the stats, no thread is added and nothing is signalled.
 
 ### Futures ([#2](https://github.com/egao1980/cl-stack-executors/issues/2))
 
@@ -59,13 +97,16 @@ Timeouts signal `future-timeout` with restarts `keep-waiting` / `give-up` /
               :executor (stack-executors:executor-runner pool))
 ```
 
-One BT pin: `bordeaux-threads` 0.9.4 (OCI via cl-stack-systems).
+Threads, locks and semaphores come from
+[`concurrency-protocol`](https://github.com/egao1980/concurrency-protocol), not
+`bordeaux-threads` (since 0.3.0). Workers no longer get
+`bt:*default-special-bindings*`; use
+`concurrency-protocol:*default-special-bindings*`.
 
 ## Tests
 
 ```bash
-sbcl --eval '(asdf:load-asd "cl-stack-executors.asd")' \
-     --eval '(asdf:test-system "cl-stack-executors")'
+cl-repo test
 ```
 
 ## Publish

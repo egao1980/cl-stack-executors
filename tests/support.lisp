@@ -38,14 +38,28 @@
   (dolist (l *latches*)
     (ignore-errors (latch-open l))))
 
-(defmacro with-pool ((var &key (workers 1)) &body body)
-  "Run BODY with a fresh thread pool. Cleanup opens every latch made in BODY
-   (so blocked tasks end) and joins the pool."
+(defmacro with-pool ((var &rest options) &body body)
+  "Run BODY with a fresh thread pool (one worker unless OPTIONS, those of
+   MAKE-THREAD-POOL, say otherwise). Cleanup opens every latch made in BODY,
+   drops what is still queued (so blocked tasks end) and joins the pool."
   `(let ((*latches* nil)
-         (,var (make-thread-pool :workers ,workers :name "futures-test")))
+         (,var (make-thread-pool ,@options :workers 1 :name "futures-test")))
      (unwind-protect (progn ,@body)
        (open-all-latches)
-       (ignore-errors (executor-shutdown ,var :wait t)))))
+       (ignore-errors (executor-shutdown ,var :wait t :cancel-futures t)))))
+
+(defun eventually (test)
+  "Call TEST until it returns true. → that value; NIL once +GUARD+ seconds
+   have passed."
+  (loop with deadline = (+ (get-internal-real-time)
+                           (* +guard+ internal-time-units-per-second))
+        for value = (funcall test)
+        until (or value (>= (get-internal-real-time) deadline))
+        do (sleep 0.001)
+        finally (return value)))
+
+(defun stat (pool key)
+  (getf (thread-pool-stats pool) key))
 
 (defun value (future)
   "FUTURE-VALUE with the hang guard."
