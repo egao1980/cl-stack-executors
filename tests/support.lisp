@@ -6,8 +6,8 @@
   "Seconds. Hang guard only: a correct run never gets near it.")
 
 (defstruct (latch (:constructor %make-latch))
-  (lock (bt:make-lock "latch"))
-  (cvar (bt:make-condition-variable :name "latch"))
+  (lock (cp:make-lock :name "latch"))
+  (cvar (cp:make-condition-variable :name "latch"))
   (openp nil))
 
 (defvar *latches* nil
@@ -19,20 +19,20 @@
     l))
 
 (defun latch-open (latch)
-  (bt:with-lock-held ((latch-lock latch))
+  (cp:with-lock ((latch-lock latch))
     (setf (latch-openp latch) t)
-    (bt:condition-notify (latch-cvar latch)))
+    (cp:condition-broadcast (latch-cvar latch)))
   latch)
 
 (defun latch-wait (latch)
   "Block until LATCH is open. NIL if +GUARD+ seconds pass first."
   (let ((deadline (+ (get-internal-real-time)
                      (* +guard+ internal-time-units-per-second))))
-    (bt:with-lock-held ((latch-lock latch))
+    (cp:with-lock ((latch-lock latch))
       (loop
         (when (latch-openp latch) (return t))
         (when (>= (get-internal-real-time) deadline) (return nil))
-        (bt:condition-wait (latch-cvar latch) (latch-lock latch) :timeout 0.5)))))
+        (cp:condition-wait (latch-cvar latch) (latch-lock latch) :timeout 0.5)))))
 
 (defun open-all-latches ()
   (dolist (l *latches*)
@@ -65,9 +65,9 @@
 (defmacro with-collector ((push-fn get-fn) &body body)
   "Thread-safe list: (PUSH-FN x), (GET-FN) → list."
   (let ((lock (gensym "LOCK")) (items (gensym "ITEMS")))
-    `(let ((,lock (bt:make-lock "collector")) (,items nil))
-       (flet ((,push-fn (x) (bt:with-lock-held (,lock) (push x ,items)) x)
-              (,get-fn () (bt:with-lock-held (,lock) (copy-list ,items))))
+    `(let ((,lock (cp:make-lock :name "collector")) (,items nil))
+       (flet ((,push-fn (x) (cp:with-lock (,lock) (push x ,items)) x)
+              (,get-fn () (cp:with-lock (,lock) (copy-list ,items))))
          ,@body))))
 
 (defun set= (a b)

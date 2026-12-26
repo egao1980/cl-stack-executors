@@ -3,7 +3,7 @@
   :description "BT thread pools (Java Executor / Python concurrent.futures)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("bordeaux-threads")
+  :depends-on ((:version "concurrency-protocol" "0.3.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")

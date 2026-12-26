@@ -6,7 +6,7 @@
                 #:stop #:wake #:wake-call #:with-event-backend
                 #:with-event-loop-var)
   (:import-from #:event-protocol/promises #:await)
-  (:local-nicknames (#:bt #:bordeaux-threads)
+  (:local-nicknames (#:cp #:concurrency-protocol)
                     (#:ev #:event-protocol)))
 
 (in-package #:cl-stack-executors/promises/tests)

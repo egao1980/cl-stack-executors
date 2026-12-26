@@ -1,7 +1,7 @@
 (defpackage #:cl-stack-executors
   (:use #:cl)
   (:nicknames #:stack-executors)
-  (:local-nicknames (#:bt #:bordeaux-threads))
+  (:local-nicknames (#:cp #:concurrency-protocol))
   (:export
    #:executor
    #:executor-p

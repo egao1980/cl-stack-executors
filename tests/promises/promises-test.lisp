@@ -7,7 +7,7 @@
   (:default-initargs :name "locked"))
 
 (defclass locked-loop (event-loop)
-  ((lock :initform (bt:make-lock "locked-loop") :reader %lock)
+  ((lock :initform (cp:make-lock :name "locked-loop") :reader %lock)
    (running :initform nil :accessor %running)
    (queue :initform '() :accessor %queue)
    ;; (due-internal-time handle . function), for SLEEP*
@@ -18,7 +18,7 @@
 
 (defmethod defer ((backend locked-backend) (loop locked-loop) function &key)
   (let ((h (make-instance 'event-handle :loop loop)))
-    (bt:with-lock-held ((%lock loop))
+    (cp:with-lock ((%lock loop))
       (setf (%queue loop) (nconc (%queue loop) (list (cons h function)))))
     h))
 
@@ -27,14 +27,14 @@
   (let ((h (make-instance 'event-handle :loop loop))
         (due (+ (get-internal-real-time)
                 (round (* seconds internal-time-units-per-second)))))
-    (bt:with-lock-held ((%lock loop))
+    (cp:with-lock ((%lock loop))
       (push (list* due h (or callback (lambda ()))) (%timers loop)))
     h))
 
 (defun %next-item (loop)
   "Under LOOP's lock: the next queued item, else a due timer, else NIL.
    Second value: true while timers are still pending."
-  (bt:with-lock-held ((%lock loop))
+  (cp:with-lock ((%lock loop))
     (setf (%timers loop)
           (remove-if (lambda (timer) (event-handle-canceled-p (second timer)))
                      (%timers loop)))
@@ -107,24 +107,24 @@
 (deftest future-promise-cancelled
   (with-locked-loop (loop)
     (let ((ex (make-thread-pool :workers 1 :name "promise-cancel"))
-          (lock (bt:make-lock)) (cvar (bt:make-condition-variable))
+          (lock (cp:make-lock)) (cvar (cp:make-condition-variable))
           (released nil) (started nil))
       (unwind-protect
            (progn
              (executor-submit ex (lambda ()
-                                   (bt:with-lock-held (lock)
+                                   (cp:with-lock (lock)
                                      (setf started t)
-                                     (bt:condition-notify cvar)
+                                     (cp:condition-notify cvar)
                                      (loop until released
-                                           do (bt:condition-wait cvar lock :timeout 0.5)))))
-             (bt:with-lock-held (lock)
-               (loop until started do (bt:condition-wait cvar lock :timeout 0.5)))
+                                           do (cp:condition-wait cvar lock :timeout 0.5)))))
+             (cp:with-lock (lock)
+               (loop until started do (cp:condition-wait cvar lock :timeout 0.5)))
              (let ((f (executor-submit ex (lambda () :never))))
                (future-cancel f)
                (ok (typep (handler-case (await (future-promise f loop) :timeout 10)
                             (future-cancelled (c) c))
                           'future-cancelled))))
-        (bt:with-lock-held (lock)
+        (cp:with-lock (lock)
           (setf released t)
-          (bt:condition-notify cvar))
+          (cp:condition-notify cvar))
         (executor-shutdown ex :wait t)))))
